@@ -1,5 +1,5 @@
 import { uploadSpotifyCsv } from "./api/uploadApi";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Bar, Line, Doughnut } from 'react-chartjs-2'
 import {
   Chart as ChartJS, CategoryScale, LinearScale, BarElement, LineElement,
@@ -93,6 +93,8 @@ function Upload({notify}){
   const [uploading,setUploading]=useState(false)
   const [uploaded,setUploaded]=useState({})
   const [uploadError,setUploadError]=useState('')
+  const [batchId,setBatchId]=useState('')
+  const batchIdRef=useRef('')
   const specs=[
     {key:'artists',title:'Artists',filename:'artists.csv',desc:'Thông tin nghệ sĩ, độ phổ biến, followers, genre',icon:Users},
     {key:'track',title:'Tracks',filename:'track.csv',desc:'Track ID và mức độ phổ biến',icon:Music2},
@@ -109,24 +111,46 @@ function Upload({notify}){
       event.target.value=''
       return
     }
+    // Changing any CSV means starting a new batch. Do not mix
+    // already-uploaded files from the previous batch.
     setFiles(prev=>({...prev,[key]:file}))
-    setUploaded(prev=>({...prev,[key]:null}))
+    setUploaded({})
+    batchIdRef.current=''
+    setBatchId('')
     setUploadError('')
   }
 
   async function handleUpload(){
-    if(!ready||uploading)return
+    if(!ready||uploading||completed===3)return
     setUploading(true)
     setUploadError('')
+    // Create one UUID per upload batch. Retry uses the same ID.
+    // Never generate a new UUID separately for each CSV file.
+    const currentBatchId = batchIdRef.current || crypto.randomUUID()
+    batchIdRef.current = currentBatchId
+    setBatchId(currentBatchId)
+    console.log('[App.jsx] Current batchId:', currentBatchId)
+
     try{
-      // Mỗi file có URL riêng; backend hiện chưa hỗ trợ batchId chung.
+      if (typeof currentBatchId !== 'string' || currentBatchId.length !== 36) {
+        throw new Error('App.jsx không tạo được batchId hợp lệ.')
+      }
       for(const spec of specs){
         if(uploaded[spec.key])continue
         notify(`Đang upload ${spec.filename} lên S3...`,'info')
-        const result=await uploadSpotifyCsv(files[spec.key],spec.key)
+        console.log('[App.jsx] Calling uploadSpotifyCsv:', {
+          dataset: spec.key,
+          filename: files[spec.key]?.name,
+          batchId: currentBatchId,
+        })
+        const result = await uploadSpotifyCsv(
+          files[spec.key],
+          spec.key,
+          currentBatchId
+        )
         setUploaded(prev=>({...prev,[spec.key]:result}))
       }
-      notify('Đã upload đủ 3 file lên S3 Raw. ETL sẽ do TV2 xử lý.','success')
+      notify('Đã upload đủ 3 file cùng batchId lên S3 Raw. ETL sẽ do TV2 xử lý.','success')
     }catch(error){
       const message=error instanceof Error?error.message:'Upload thất bại.'
       setUploadError(message)
@@ -151,6 +175,7 @@ function Upload({notify}){
       </label>
     })}</div>
     <Panel className="upload-summary"><div><div className="eyebrow">DATASET READINESS</div><h3>{completed===3?'Đã upload đủ 3 file':ready?'Đã chọn đủ 3 file':'Đang chờ dữ liệu đầu vào'}</h3><p>{specs.filter(s=>Boolean(files[s.key])).length}/3 file CSV đã chọn · {completed}/3 file đã upload lên S3. {completed===3?'Đang chờ TV2 xử lý ETL.':ready?'Có thể bắt đầu gửi dữ liệu lên S3 Raw.':'Vui lòng chọn đủ ba file đúng tên.'}</p></div><button className="primary-btn" disabled={!ready||uploading||completed===3} onClick={handleUpload}><CloudUpload size={18}/>{uploading?'Đang upload lên S3...':completed===3?'Upload hoàn tất':'Upload to S3'}</button></Panel>
+    {batchId&&<div className="upload-note" style={{marginTop:16,overflowWrap:'anywhere'}}><Info size={18}/><span><b>Batch ID:</b> {batchId} · <b>S3:</b> raw/{batchId}/</span></div>}
     {uploadError&&<div className="upload-note" role="alert" style={{color:'#ffb4b4',marginTop:16}}><CircleAlert size={18}/><span>{uploadError}</span></div>}
     <div className="instruction-row"><span><FileCheck2 size={17}/> Validate CSV</span><ArrowRight size={15}/><span><Database size={17}/> S3 Raw</span><ArrowRight size={15}/><span><Zap size={17}/> SQS & Lambda ETL</span></div>
   </>
