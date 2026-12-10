@@ -1,5 +1,7 @@
 import { Amplify } from "aws-amplify";
 
+const redirectUrl = window.location.origin + "/";
+
 Amplify.configure({
   Auth: {
     Cognito: {
@@ -9,8 +11,8 @@ Amplify.configure({
         oauth: {
           domain: import.meta.env.VITE_COGNITO_DOMAIN,
           scopes: ["openid", "email"],
-          redirectSignIn: ["http://localhost:5173/"],
-          redirectSignOut: ["http://localhost:5173/"],
+          redirectSignIn: [redirectUrl],
+          redirectSignOut: [redirectUrl],
           responseType: "code",
         },
       },
