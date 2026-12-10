@@ -1,3 +1,4 @@
+import { uploadSpotifyCsv } from "./api/uploadApi";
 import { useMemo, useState } from "react";
 import { Bar, Line, Doughnut } from 'react-chartjs-2'
 import {
@@ -89,14 +90,68 @@ function Dashboard({goto,isAdmin}){
 
 function Upload({notify}){
   const [files,setFiles]=useState({artists:null,track:null,albums:null})
-  const specs=[{key:'artists',title:'Artists',filename:'artists.csv',desc:'Thông tin nghệ sĩ, độ phổ biến, followers, genre',icon:Users},{key:'track',title:'Tracks',filename:'track.csv',desc:'Track ID và mức độ phổ biến',icon:Music2},{key:'albums',title:'Albums',filename:'albums.csv',desc:'Album, năm phát hành, nghệ sĩ và label',icon:Disc3}]
-  const ready=Object.values(files).every(Boolean)
-  function fileChanged(key,event){const f=event.target.files?.[0]||null;if(f&&!f.name.toLowerCase().endsWith('.csv')){notify('Chỉ chấp nhận file .csv','error');event.target.value='';return}setFiles(p=>({...p,[key]:f}))}
+  const [uploading,setUploading]=useState(false)
+  const [uploaded,setUploaded]=useState({})
+  const [uploadError,setUploadError]=useState('')
+  const specs=[
+    {key:'artists',title:'Artists',filename:'artists.csv',desc:'Thông tin nghệ sĩ, độ phổ biến, followers, genre',icon:Users},
+    {key:'track',title:'Tracks',filename:'track.csv',desc:'Track ID và mức độ phổ biến',icon:Music2},
+    {key:'albums',title:'Albums',filename:'albums.csv',desc:'Album, năm phát hành, nghệ sĩ và label',icon:Disc3}
+  ]
+  const ready=specs.every(s=>files[s.key]?.name===s.filename)
+  const completed=specs.filter(s=>uploaded[s.key]).length
+
+  function fileChanged(key,event){
+    const file=event.target.files?.[0]||null
+    const expected=specs.find(s=>s.key===key)?.filename
+    if(file && file.name!==expected){
+      notify(`Vui lòng chọn đúng file ${expected}`,'error')
+      event.target.value=''
+      return
+    }
+    setFiles(prev=>({...prev,[key]:file}))
+    setUploaded(prev=>({...prev,[key]:null}))
+    setUploadError('')
+  }
+
+  async function handleUpload(){
+    if(!ready||uploading)return
+    setUploading(true)
+    setUploadError('')
+    try{
+      // Mỗi file có URL riêng; backend hiện chưa hỗ trợ batchId chung.
+      for(const spec of specs){
+        if(uploaded[spec.key])continue
+        notify(`Đang upload ${spec.filename} lên S3...`,'info')
+        const result=await uploadSpotifyCsv(files[spec.key],spec.key)
+        setUploaded(prev=>({...prev,[spec.key]:result}))
+      }
+      notify('Đã upload đủ 3 file lên S3 Raw. ETL sẽ do TV2 xử lý.','success')
+    }catch(error){
+      const message=error instanceof Error?error.message:'Upload thất bại.'
+      setUploadError(message)
+      notify(message,'error')
+    }finally{
+      setUploading(false)
+    }
+  }
+
   return <>
-    <div className="page-intro"><div className="eyebrow">INGESTION LAYER</div><h1>Upload your <span className="accent">dataset.</span></h1><p>Chọn ba file CSV Spotify để chuẩn bị nạp lên S3 Raw. Chức năng upload AWS sẽ được kết nối ở giai đoạn backend.</p></div>
-    <div className="upload-note"><Info size={18}/><span><b>Demo frontend:</b> Chỉ chọn và kiểm tra file trên máy. Không có dữ liệu nào được gửi lên AWS.</span></div>
-    <div className="upload-grid">{specs.map(s=>{const Icon=s.icon;const file=files[s.key];return <label key={s.key} className={`upload-card ${file?'selected':''}`}><div className="upload-top"><span className="upload-symbol"><Icon size={23}/></span><Tag tone={file?'green':'muted'}>{file?'Selected':'CSV file'}</Tag></div><h3>{s.title}</h3><p>{s.desc}</p><div className="file-target"><UploadCloud size={21}/><strong>{file?file.name:s.filename}</strong><small>{file?`${(file.size/1024/1024).toFixed(2)} MB · Click to replace`:'Click to select CSV file'}</small></div><input type="file" accept=".csv,text/csv" onChange={e=>fileChanged(s.key,e)}/></label>})}</div>
-    <Panel className="upload-summary"><div><div className="eyebrow">DATASET READINESS</div><h3>{ready?'Đã chọn đủ 3 file':'Đang chờ dữ liệu đầu vào'}</h3><p>{Object.values(files).filter(Boolean).length}/3 file CSV đã chọn. {ready?'Có thể tích hợp bước gửi Presigned URL tiếp theo.':'Vui lòng chọn đủ ba file để chuẩn bị cho ETL.'}</p></div><button className="primary-btn" disabled={!ready} onClick={()=>notify('Bạn đã chọn đủ 3 file. Upload thật lên S3 chưa được tích hợp.','info')}><CloudUpload size={18}/> Upload to S3 (Coming soon)</button></Panel>
+    <div className="page-intro"><div className="eyebrow">INGESTION LAYER</div><h1>Upload your <span className="accent">dataset.</span></h1><p>Chọn đủ ba file CSV Spotify để upload trực tiếp lên S3 Raw qua API Gateway và Lambda Presigned URL.</p></div>
+    <div className="upload-note"><Info size={18}/><span><b>AWS upload:</b> Chỉ Admin được upload. Các file được gửi trực tiếp lên Amazon S3; quá trình ETL và trạng thái dataset sẽ được TV2 tích hợp sau.</span></div>
+    <div className="upload-grid">{specs.map(s=>{
+      const Icon=s.icon
+      const file=files[s.key]
+      const done=Boolean(uploaded[s.key])
+      return <label key={s.key} className={`upload-card ${file?'selected':''}`}>
+        <div className="upload-top"><span className="upload-symbol"><Icon size={23}/></span><Tag tone={done?'green':file?'green':'muted'}>{done?'Uploaded':file?'Selected':'CSV file'}</Tag></div>
+        <h3>{s.title}</h3><p>{s.desc}</p>
+        <div className="file-target"><UploadCloud size={21}/><strong>{file?file.name:s.filename}</strong><small>{file?`${(file.size/1024/1024).toFixed(2)} MB · Click to replace`:'Click to select CSV file'}</small></div>
+        <input type="file" accept=".csv,text/csv" disabled={uploading} onChange={e=>fileChanged(s.key,e)}/>
+      </label>
+    })}</div>
+    <Panel className="upload-summary"><div><div className="eyebrow">DATASET READINESS</div><h3>{completed===3?'Đã upload đủ 3 file':ready?'Đã chọn đủ 3 file':'Đang chờ dữ liệu đầu vào'}</h3><p>{specs.filter(s=>Boolean(files[s.key])).length}/3 file CSV đã chọn · {completed}/3 file đã upload lên S3. {completed===3?'Đang chờ TV2 xử lý ETL.':ready?'Có thể bắt đầu gửi dữ liệu lên S3 Raw.':'Vui lòng chọn đủ ba file đúng tên.'}</p></div><button className="primary-btn" disabled={!ready||uploading||completed===3} onClick={handleUpload}><CloudUpload size={18}/>{uploading?'Đang upload lên S3...':completed===3?'Upload hoàn tất':'Upload to S3'}</button></Panel>
+    {uploadError&&<div className="upload-note" role="alert" style={{color:'#ffb4b4',marginTop:16}}><CircleAlert size={18}/><span>{uploadError}</span></div>}
     <div className="instruction-row"><span><FileCheck2 size={17}/> Validate CSV</span><ArrowRight size={15}/><span><Database size={17}/> S3 Raw</span><ArrowRight size={15}/><span><Zap size={17}/> SQS & Lambda ETL</span></div>
   </>
 }
